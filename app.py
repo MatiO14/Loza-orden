@@ -3,14 +3,22 @@ import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
 from datetime import date, datetime, timedelta
+from streamlit_calendar import calendar
 
 # --- CONFIGURACIÓN DE INTERFAZ ---
 st.set_page_config(page_title="Turnos Loza Opazo", page_icon="🍽️", layout="centered")
 
-# --- LÓGICA DE TURNOS ---
 START_DATE = date(2026, 7, 13)
 ORDEN = ['Máximo', 'Matias', 'Ignacio', 'Marianela', 'Andrés']
-DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+
+# Paleta de colores para el calendario
+COLORES = {
+    'Máximo': '#1f77b4',   # Azul
+    'Matias': '#ff7f0e',   # Naranja
+    'Ignacio': '#2ca02c',  # Verde
+    'Marianela': '#9467bd',# Morado
+    'Andrés': '#d62728'    # Rojo
+}
 
 def obtener_turno_original(fecha_objetivo):
     diferencia_dias = (fecha_objetivo - START_DATE).days
@@ -25,77 +33,91 @@ def conectar_sheets():
         scopes=scopes
     )
     cliente = gspread.authorize(credenciales)
-    # Conecta al documento usando la URL secreta
     return cliente.open_by_url(st.secrets["sheet_url"]).sheet1
 
-# Intento de conexión
 try:
     hoja_cambios = conectar_sheets()
-    datos_cambios = hoja_cambios.get_all_records()
-    df_cambios = pd.DataFrame(datos_cambios)
+    df_cambios = pd.DataFrame(hoja_cambios.get_all_records())
 except Exception as e:
-    st.error("⚠️ Error de conexión con Google Sheets. Revisa los secretos.")
+    st.error("⚠️ Error de conexión con Google Sheets.")
     df_cambios = pd.DataFrame()
 
-# --- PROCESAMIENTO DE DATOS ---
+# --- PREPARAR DATOS DEL CALENDARIO ---
 hoy = date.today()
+# Cargamos desde 5 días atrás hasta 35 días en el futuro para llenar la vista mensual
+fechas_calendario = [hoy - timedelta(days=5) + timedelta(days=i) for i in range(40)]
 
-# Generar los próximos 7 días
-fechas_proximas = [hoy + timedelta(days=i) for i in range(7)]
-calendario = []
+eventos = []
+opciones_fechas = [] 
 
-for f in fechas_proximas:
+for f in fechas_calendario:
     fecha_str = f.strftime("%Y-%m-%d")
-    dia_nombre = DIAS_SEMANA[f.weekday()]
-    turno_original = obtener_turno_original(f)
-    turno_final = turno_original
-    nota_cambio = ""
-
-    # Revisar si hay un cambio registrado para esta fecha en el Google Sheet
+    turno_final = obtener_turno_original(f)
+    titulo_evento = turno_final
+    
+    # Revisar si hay intercambios en la base de datos
     if not df_cambios.empty and 'Fecha' in df_cambios.columns:
         filtro = df_cambios[df_cambios['Fecha'] == fecha_str]
         if not filtro.empty:
-            # Tomar el último cambio registrado para ese día
             ultimo_cambio = filtro.iloc[-1]
             turno_final = ultimo_cambio['Recibe']
-            nota_cambio = f"🔄 Cambió con {ultimo_cambio['Entrega']}"
+            titulo_evento = f"🔄 {turno_final}" # Le pone un ícono si fue un trueque
 
-    calendario.append({
-        "Fecha": f"{dia_nombre} {f.day}/{f.month}",
-        "Fecha_ISO": fecha_str,
-        "Responsable": turno_final,
-        "Detalle": nota_cambio
+    # Asignar el color correspondiente a la persona
+    color_evento = COLORES.get(turno_final, '#808080')
+
+    # Crear el bloque del calendario
+    eventos.append({
+        "title": titulo_evento,
+        "start": fecha_str,
+        "end": fecha_str,
+        "color": color_evento,
     })
-
-df_calendario = pd.DataFrame(calendario)
+    
+    # Solo mostrar en el formulario de cambios los días de hoy en adelante
+    if f >= hoy:
+        opciones_fechas.append(f"{fecha_str} - Turno de: {turno_final}")
 
 # --- INTERFAZ VISUAL ---
-st.title("🍽️ Sistema de Turnos - Loza")
+st.title("🍽️ Calendario de Turnos")
 
-# 1. ESTADO DE HOY
-responsable_hoy = df_calendario.iloc[0]['Responsable']
-st.header("📅 ¿A quién le toca hoy?")
-st.success(f"### Le toca a: **{responsable_hoy}**")
+# 1. ESTADO DE HOY (Destacado arriba)
+turno_hoy = obtener_turno_original(hoy)
+if not df_cambios.empty and 'Fecha' in df_cambios.columns:
+    filtro_hoy = df_cambios[df_cambios['Fecha'] == hoy.strftime("%Y-%m-%d")]
+    if not filtro_hoy.empty:
+        turno_hoy = filtro_hoy.iloc[-1]['Recibe']
 
-# 2. PRÓXIMOS DÍAS
-st.header("📋 Próximos 7 días")
-# Mostramos la tabla limpia sin la columna técnica Fecha_ISO
-st.dataframe(df_calendario[['Fecha', 'Responsable', 'Detalle']], use_container_width=True, hide_index=True)
+st.success(f"### 📅 Hoy le toca lavar a: **{turno_hoy}**")
 
-# 3. PANEL DE INTERCAMBIO
-st.header("🔄 Registrar un Intercambio")
+st.write("---")
+
+# 2. EL CALENDARIO INTERACTIVO
+opciones_calendario = {
+    "headerToolbar": {
+        "left": "prev,next today",
+        "center": "title",
+        "right": "dayGridMonth"
+    },
+    "initialView": "dayGridMonth",
+    "locale": "es", # Todo en español
+    "contentHeight": "auto"
+}
+
+calendar(events=eventos, options=opciones_calendario)
+
+st.write("---")
+
+# 3. PANEL DE INTERCAMBIOS
+st.header("🔄 Registrar Intercambio")
 with st.form("form_cambio"):
-    st.write("Si necesitas cambiar de día, regístralo aquí:")
-    
-    # Crear lista de fechas para el dropdown
-    opciones_fechas = [f"{row['Fecha_ISO']} ({row['Fecha']})" for _, row in df_calendario.iterrows()]
-    fecha_seleccionada = st.selectbox("Día a cambiar:", opciones_fechas)
+    fecha_seleccionada = st.selectbox("1. Selecciona el día a cambiar:", opciones_fechas)
     
     col1, col2 = st.columns(2)
     with col1:
-        quien_entrega = st.selectbox("¿Quién entrega su turno?", ORDEN)
+        quien_entrega = st.selectbox("2. ¿Quién entrega el turno?", ORDEN)
     with col2:
-        quien_recibe = st.selectbox("¿Quién asume el turno?", ORDEN)
+        quien_recibe = st.selectbox("3. ¿Quién asume el turno?", ORDEN)
         
     enviado = st.form_submit_button("Guardar Intercambio", type="primary")
     
@@ -105,12 +127,9 @@ with st.form("form_cambio"):
         else:
             fecha_limpia = fecha_seleccionada.split(" ")[0]
             marca_tiempo = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            
-            # Escribir en Google Sheets
-            nueva_fila = [fecha_limpia, quien_entrega, quien_recibe, marca_tiempo]
             try:
-                hoja_cambios.append_row(nueva_fila)
+                hoja_cambios.append_row([fecha_limpia, quien_entrega, quien_recibe, marca_tiempo])
                 st.success(f"✅ ¡Cambio guardado! {quien_recibe} lavará el {fecha_limpia}.")
-                st.rerun() # Recarga la página para actualizar la tabla
-            except Exception as e:
+                st.rerun() # Actualiza el calendario instantáneamente
+            except Exception:
                 st.error("Hubo un error al guardar en la base de datos.")
